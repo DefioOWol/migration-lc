@@ -860,6 +860,63 @@ th, td {
 }
 th { background: #eef3f8; position: sticky; top: 0; }
 .table-wrap { max-height: 460px; overflow: auto; }
+.param-grid label[hidden] { display: none; }
+
+.lexical-controls { align-items: end; }
+.lexical-controls select { width: min(100%, 36rem); }
+.lexical-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+.lexical-table th button {
+  color: var(--accent-2);
+  background: none;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+.lexical-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: .75rem;
+  color: var(--muted);
+}
+.lexical-track {
+  min-width: 8rem;
+  height: .45rem;
+  margin-top: .35rem;
+  background: linear-gradient(
+    90deg,
+    var(--line) 49.5%,
+    var(--ink) 49.5%,
+    var(--ink) 50.5%,
+    var(--line) 50.5%
+  );
+}
+.lexical-bar {
+  display: block;
+  height: 100%;
+  margin-left: 50%;
+  background: var(--accent);
+}
+.lexical-bar.lexical-B { transform: translateX(-100%); background: #b45309; }
+.lexical-table blockquote {
+  margin: .5rem 0;
+  padding: .5rem .75rem;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.lexical-table blockquote p {
+  margin: 0; overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .lexical-sides { grid-template-columns: 1fr; }
+  .lexical-controls select { min-width: 0; width: 100%; }
+}
 
 .toast-stack {
   position: fixed;

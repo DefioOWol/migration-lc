@@ -294,7 +294,7 @@ def _explode_toponyms(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty or "toponyms" not in df:
         return pd.DataFrame()
     result = df.copy()
-    result["toponym"] = result["toponyms"].map(_parse_toponyms)
+    result["toponym"] = result["toponyms"].map(_parse_toponyms).astype(object)
     result = result.explode("toponym")
     result = result.dropna(subset=["toponym"])
     result = result[result["toponym"].astype(str).str.len() > 0]
@@ -304,8 +304,6 @@ def _explode_toponyms(df: pd.DataFrame) -> pd.DataFrame:
 def _parse_toponyms(value: object) -> list[str]:
     if isinstance(value, list):
         return [str(item) for item in value]
-    if pd.isna(value):
-        return []
     if isinstance(value, str):
         return [part.strip() for part in value.split(";") if part.strip()]
     return []

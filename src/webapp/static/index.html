@@ -143,6 +143,16 @@
       </section>
 
       <section id="results" class="tab">
+        <section class="panel" aria-labelledby="lexicalTitle">
+          <h2 id="lexicalTitle" data-i18n="lexical.title">Lexical contrasts</h2>
+          <div class="button-row lexical-controls">
+            <label for="lexicalRun" data-i18n="label.run_id">Run ID</label>
+            <select id="lexicalRun" disabled></select>
+            <button type="button" id="lexicalRefresh" data-i18n="lexical.refresh">Refresh runs</button>
+          </div>
+          <p id="lexicalStatus" class="muted" role="status"></p>
+          <div id="lexicalResult"></div>
+        </section>
         <div class="split">
           <section class="panel"><h2 data-i18n="section.pipeline_outputs">Pipeline Outputs</h2><div id="pipelineFiles"></div></section>
           <section class="panel"><h2 data-i18n="section.discovery_outputs">Discovery Outputs</h2><div id="discoveryFiles"></div></section>
