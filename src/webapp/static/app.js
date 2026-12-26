@@ -239,6 +239,7 @@ document.getElementById("languageSelect")?.addEventListener("change", (event) =>
   localStorage.setItem("webapp.language", state.lang);
   applyTranslations();
   if (state.summary) renderSummary();
+  renderLexicalResult();
 });
 
 document.addEventListener("input", (event) => {
@@ -248,6 +249,7 @@ document.addEventListener("input", (event) => {
   const paramName = input.dataset.paramName || "";
   const value = input.type === "number" ? Number(input.value) : input.value;
   setExperimentParamDraft(experimentId, paramName, value);
+  if (experimentId === "lexical_contrasts" && paramName === "mode") syncLexicalFields();
 });
 
 document.addEventListener("change", (event) => {
@@ -394,6 +396,7 @@ function setActiveTab(tabId) {
   document.querySelectorAll(".tab").forEach((item) => {
     item.classList.toggle("active", item.id === tabId);
   });
+  if (tabId === "results") void refreshLexicalRuns();
 }
 
 function pulseButton(button) {
@@ -933,7 +936,8 @@ function renderExperiments() {
   }
   const latest = latestRunsByPreset();
   target.innerHTML = experiments.map((experiment) => {
-    const output = outputByExperimentId(experiment.id);
+    const lexical = experiment.id === "lexical_contrasts";
+    const output = lexical ? null : outputByExperimentId(experiment.id);
     const run = latest[experiment.id] || null;
     const statusClass = experimentRunStatus(experiment.id, output);
     const statusLabel = workflowStepStatusLabel(statusClass);
@@ -959,6 +963,7 @@ function renderExperiments() {
           <p class="muted">${escapeHtml(renderExperimentCounts(output))}</p>
         </div>
         <p class="muted">${escapeHtml(t("text.outputs", "Outputs"))}: ${escapeHtml((experiment.expected_outputs || []).join(", "))}</p>
+        ${lexical ? `<p class="muted">${lexicalLabel("sampling")}</p>` : ""}
         <div class="param-grid">${renderParameterInputs(experiment)}</div>
       </div>
       <div class="button-row experiment-actions">
@@ -966,7 +971,8 @@ function renderExperiments() {
         ${hasReusableParams ? actionButton("reuse-last-params", t("button.reuse_last_params", "Reuse last params"), { experiment: experiment.id, params: JSON.stringify(output.last_params) }) : ""}
         ${hasReusableParams ? actionButton("copy-last-params", t("button.copy_params", "Copy params"), { experiment: experiment.id, params: JSON.stringify(output.last_params) }) : ""}
         ${output?.manifest_path ? actionButton("build-run-packet", t("button.build_run_packet", "Build run packet"), { experiment: experiment.id, path: output.manifest_path }) : ""}
-        ${actionButton("reset-experiment-params", t("button.reset_params", "Reset params"), { experiment: experiment.id })}
+         ${actionButton("reset-experiment-params", t("button.reset_params", "Reset params"), { experiment: experiment.id })}
+         ${lexical ? `<button type="button" id="openLexicalResults">${lexicalLabel("title")}: ${escapeHtml(t("nav.results", "Results"))}</button>` : `
         ${output?.primary_report || keyTable || keyEvidence ? actionButton("open-result-pack", t("button.open_result_pack", "Open result pack"), { experiment: experiment.id, target: run?.id || "", classes: "primary" }) : ""}
         ${run?.id ? actionButton("focus-run-reports", currentRunReportsLabel, { target: run.id, disabled: !runIsCompleted }) : ""}
         ${run?.id ? actionButton("focus-run-evidence", currentRunEvidenceLabel, { target: run.id, disabled: !runIsCompleted }) : ""}
@@ -978,7 +984,8 @@ function renderExperiments() {
         ${keyTable ? actionButton("preview-table", t("button.preview_result", "Preview result"), { path: keyTable.path, target: "tablePreview" }) : ""}
         ${keyEvidence ? actionButton("preview-evidence", t("button.browse", "Browse"), { path: keyEvidence.path }) : ""}
         ${actionButton("show-experiment-reports", t("button.open_reports_view", "Open reports view"), { experiment: experiment.id })}
-        ${actionButton("show-experiment-evidence", t("button.open_evidence_view", "Open evidence view"), { experiment: experiment.id })}
+         ${actionButton("show-experiment-evidence", t("button.open_evidence_view", "Open evidence view"), { experiment: experiment.id })}
+         `}
       </div>
     </section>
   `;
@@ -986,6 +993,8 @@ function renderExperiments() {
   target.querySelectorAll(".experiment-button").forEach((button) => {
     button.addEventListener("click", () => startExperiment(button.dataset.experiment, button));
   });
+  target.querySelector("#openLexicalResults")?.addEventListener("click", () => setActiveTab("results"));
+  syncLexicalFields();
 }
 
 function renderToponymResearch() {
@@ -1385,7 +1394,7 @@ function renderWorkflowResultsNavigator() {
 }
 
 function renderParameterInputs(experiment) {
-  const parameters = [{ name: "hypothesis", type: "string", default: "" }, ...(experiment.parameters || [])];
+  const parameters = [{ name: "hypothesis", type: "string", default: "" }, ...(experiment.parameters || []).filter((param) => param.name !== "hypothesis")];
   if (!parameters.length) return `<p class="muted">${escapeHtml(t("text.no_configurable_parameters", "No configurable parameters."))}</p>`;
   const output = outputByExperimentId(experiment.id);
   return parameters.map((param) => {
@@ -1422,6 +1431,7 @@ function renderParameterInputs(experiment) {
 function collectExperimentParams(experimentId) {
   const params = {};
   document.querySelectorAll(`[data-param-experiment="${CSS.escape(experimentId)}"]`).forEach((input) => {
+    if (input.disabled) return;
     params[input.dataset.paramName] = input.type === "number" ? Number(input.value) : input.value;
   });
   return params;
@@ -1454,6 +1464,7 @@ function applyObjectParamsToInputs(experimentId, params) {
     setExperimentParamDraft(experimentId, name, stored);
     applied += 1;
   });
+  if (experimentId === "lexical_contrasts") syncLexicalFields();
   return applied;
 }
 
@@ -3668,7 +3679,7 @@ async function startExperiment(experiment, triggerButton = null) {
     document.getElementById("runLog").textContent = `${t("message.starting", "Starting")} ${experiment}...`;
     const params = collectExperimentParams(experiment);
     try {
-      state.autoOpenExperiment = experiment;
+      state.autoOpenExperiment = experiment === "lexical_contrasts" ? null : experiment;
       state.autoOpenTarget = experiment === "toponym_research_workflow" || experiment === "sampling_coding"
         ? "toponymResearchPreview"
         : "reportPreview";
@@ -3729,6 +3740,10 @@ async function pollRuns(force = false) {
   state.runs = payload.runs || [];
   state.runStatusById = Object.fromEntries((state.runs || []).map((run) => [run.id, run.status]));
   const hasFinalizedRun = (state.runs || []).some((run) => previousStatuses[run.id] === "running" && run.status !== "running");
+  if (document.getElementById("results").classList.contains("active") && state.runs.some((run) =>
+    run.preset === "lexical_contrasts" && run.status === "completed" && previousStatuses[run.id] === "running")) {
+    void refreshLexicalRuns();
+  }
   notifyRunTransitions(previousStatuses, state.runs);
   if (state.summary) {
     if (hasFinalizedRun) {
@@ -4335,6 +4350,138 @@ function escapeHtml(value) {
 function escapeAttr(value) {
   return escapeHtml(value).replace(/\\/g, "\\\\");
 }
+
+const lexicalRun = document.getElementById("lexicalRun");
+const lexicalResult = document.getElementById("lexicalResult");
+const lexicalRefresh = document.getElementById("lexicalRefresh");
+const lexicalId = /^[0-9a-f]{32}$/i;
+let lexicalSummary = null;
+let lexicalStatus = "";
+let lexicalRequest = 0;
+
+function lexicalLabel(key) {
+  return escapeHtml(t(`lexical.${key}`));
+}
+
+function syncLexicalFields() {
+  document.querySelectorAll('[data-param-experiment="lexical_contrasts"][data-param-name="mode"]').forEach((mode) => {
+    const hidden = mode.value !== "places";
+    mode.closest(".param-grid").querySelectorAll('[data-param-name="source"], [data-param-name="place_a"], [data-param-name="place_b"]').forEach((input) => {
+      input.disabled = hidden;
+      input.closest("label").hidden = hidden;
+    });
+  });
+}
+
+function lexicalUrl(runId, file) {
+  return `/api/lexical?run_id=${encodeURIComponent(runId)}&file=${file}`;
+}
+
+async function refreshLexicalRuns() {
+  if (lexicalRefresh.disabled) return;
+  const request = ++lexicalRequest;
+  lexicalRefresh.disabled = lexicalRun.disabled = true;
+  const selected = lexicalRun.value;
+  lexicalSummary = null;
+  lexicalStatus = "loading_runs";
+  renderLexicalResult();
+  try {
+    const response = await fetch("/api/lexical", { cache: "no-store" });
+    if (!response.ok) throw new Error(response.status);
+    const { runs } = await response.json();
+    if (request !== lexicalRequest) return;
+    lexicalRun.replaceChildren(...runs.filter(({ run_id }) => lexicalId.test(run_id)).map(({ run_id, labels, created_at }) =>
+      new Option(`${new Date(created_at).toLocaleString(state.lang)} · ${labels.join(" / ")} · ${run_id}`, run_id)));
+    if (Array.from(lexicalRun.options).some((option) => option.value === selected)) lexicalRun.value = selected;
+    lexicalRun.disabled = !lexicalRun.options.length;
+    void loadLexicalRun();
+  } catch (_) {
+    if (request !== lexicalRequest) return;
+    lexicalStatus = "runs_error";
+    renderLexicalResult();
+  } finally {
+    lexicalRefresh.disabled = false;
+  }
+}
+
+async function loadLexicalRun() {
+  const runId = lexicalRun.value;
+  const request = ++lexicalRequest;
+  lexicalSummary = null;
+  lexicalStatus = runId ? "loading_result" : "no_runs";
+  renderLexicalResult();
+  if (!runId) return;
+  try {
+    const response = await fetch(lexicalUrl(runId, "summary.json"), { cache: "no-store" });
+    if (!response.ok) throw new Error(response.status);
+    const summary = await response.json();
+    if (request !== lexicalRequest) return;
+    if (summary.run_id !== runId) throw new Error("Unexpected run ID");
+    lexicalSummary = summary;
+    lexicalStatus = summary.status === "ok" ? "" : summary.status;
+    renderLexicalResult();
+  } catch (_) {
+    if (request !== lexicalRequest) return;
+    lexicalSummary = null;
+    lexicalStatus = "result_error";
+    renderLexicalResult();
+  }
+}
+
+function renderLexicalResult() {
+  document.getElementById("lexicalStatus").textContent = lexicalStatus ? t(`lexical.${lexicalStatus}`) : "";
+  lexicalResult.replaceChildren();
+  if (!lexicalSummary) return;
+  const { run_id, labels, stats, terms, status } = lexicalSummary;
+  const sideNames = labels.map((label, index) => `${index === 0 ? "A" : "B"}: ${escapeHtml(label)}`);
+  const number = new Intl.NumberFormat(state.lang);
+  const decimal = new Intl.NumberFormat(state.lang, { maximumFractionDigits: 2 });
+  const signed = new Intl.NumberFormat(state.lang, { maximumFractionDigits: 2, signDisplay: "always" });
+  const percent = new Intl.NumberFormat(state.lang, { style: "percent", maximumFractionDigits: 2 });
+  const scale = Math.max(1, Math.ceil(Math.max(0, ...terms.map(({ delta_pp }) => Math.abs(delta_pp)))));
+  lexicalResult.innerHTML = `
+    <p>${lexicalLabel("read")}: ${number.format(stats.read)} · ${lexicalLabel("clean")}: ${number.format(stats.clean)} ·
+      ${lexicalLabel("both")}: ${number.format(stats.both)}</p>
+    <div class="lexical-sides">${sideNames.map((label, index) => `<p><strong>${label}</strong><br>
+      ${lexicalLabel("eligible")}: ${number.format(stats.eligible[index])} · ${lexicalLabel("selected")}: ${number.format(stats.selected[index])}</p>`).join("")}</div>
+    <div class="button-row">
+      <a href="${escapeAttr(lexicalUrl(run_id, "terms.csv"))}" download>${lexicalLabel("csv")}</a>
+      <a href="${escapeAttr(lexicalUrl(run_id, "report.md"))}" download>${lexicalLabel("report")}</a>
+    </div>
+    <p class="muted">${lexicalLabel("method")}</p>
+    ${status === "ok" && terms.length ? `<div class="table-wrap" tabindex="0" aria-label="${lexicalLabel("title")}">
+      <table class="lexical-table"><thead><tr>
+        <th scope="col">${lexicalLabel("term")}</th><th scope="col">${lexicalLabel("kind")}</th>
+        <th scope="col">${sideNames[0]}</th><th scope="col">${sideNames[1]}</th>
+        <th scope="col">Δ (${lexicalLabel("pp")})<br><span class="lexical-axis" aria-hidden="true"><span>B · −${scale}</span><span>0</span><span>+${scale} · A</span></span></th>
+        <th scope="col">${lexicalLabel("score")}</th>
+      </tr></thead><tbody>${terms.map((term, index) => {
+        const width = 50 * Math.abs(term.delta_pp) / scale;
+        const side = term.side === "A" ? "A" : "B";
+        return `<tr><th scope="row"><button type="button" aria-expanded="false" aria-controls="lexicalContext${index}">${escapeHtml(term.term)}</button></th>
+          <td>${lexicalLabel(term.kind)}</td>
+          <td>${number.format(term.a)} / ${number.format(term.n_a)} (${percent.format(term.share_a)})</td>
+          <td>${number.format(term.b)} / ${number.format(term.n_b)} (${percent.format(term.share_b)})</td>
+          <td>${lexicalLabel("higher")} ${side} · ${signed.format(term.delta_pp)}
+            <div class="lexical-track" aria-hidden="true"><span class="lexical-bar lexical-${side}" style="width:${width}%"></span></div></td>
+          <td>${decimal.format(term.score)}</td></tr>
+          <tr id="lexicalContext${index}" hidden><td colspan="6">
+            <div class="lexical-sides">${sideNames.map((label, sideIndex) => `<section><strong>${label}</strong>
+              ${(term.examples[sideIndex] || []).map(({ source, row, text }) => `<blockquote><p>${escapeHtml(text)}</p>
+                <footer>${escapeHtml(source)} · ${lexicalLabel("record")} ${number.format(row)}</footer></blockquote>`).join("") || `<p>${lexicalLabel("no_examples")}</p>`}
+              </section>`).join("")}</div></td></tr>`;
+      }).join("")}</tbody></table></div>` : ""}`;
+}
+
+lexicalRefresh.addEventListener("click", refreshLexicalRuns);
+lexicalRun.addEventListener("change", loadLexicalRun);
+lexicalResult.addEventListener("click", (event) => {
+  const button = event.target.closest("button[aria-controls]");
+  if (!button) return;
+  const context = document.getElementById(button.getAttribute("aria-controls"));
+  context.hidden = !context.hidden;
+  button.setAttribute("aria-expanded", String(!context.hidden));
+});
 
 function actionButton(action, label, options = {}) {
   const path = options.path || "";
