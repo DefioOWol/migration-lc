@@ -122,13 +122,19 @@ def preprocess_chunk(
     chunk: pd.DataFrame,
     min_text_length: int,
     anonymization_salt: str,
+    *,
+    lexical_context: bool = False,
 ) -> pd.DataFrame:
     df = chunk.dropna(subset=["comment"]).copy()
     if "source" not in df:
         df["source"] = "unknown"
     df["source"] = df["source"].map(fix_encoding).map(clean_text)
     df["group"] = df["group"].map(fix_encoding).map(clean_text)
-    df["clean_text"] = df["comment"].map(fix_encoding).map(clean_text)
+    texts = df["comment"].map(fix_encoding)
+    if lexical_context:
+        texts = texts.map(lambda text: URL_RE.sub(" | ", text))
+        df["source_row"] = df.index
+    df["clean_text"] = texts.map(clean_text)
     df["datetime"] = parse_datetime(df["datetime"])
     df = df.dropna(subset=["datetime", "clean_text", "group"])
     df = df[df["clean_text"].str.len() >= min_text_length]
@@ -148,5 +154,6 @@ def preprocess_chunk(
             "source",
             "group",
             "clean_text",
+            *(["source_row"] if lexical_context else []),
         ]
     ].reset_index(drop=True)

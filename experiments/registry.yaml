@@ -1,4 +1,51 @@
 experiments:
+  - id: lexical_contrasts
+    title: Lexical contrasts
+    runner: lexical-contrasts
+    input_context: [config.sample-local.yaml, config.yaml]
+    outputs: [summary.json, terms.csv, report.md]
+    quality_gates: [separate_run_artifacts]
+    status: ready
+    last_run: null
+    parameters:
+      - name: mode
+        type: string
+        default: platforms
+        choices: [platforms, places]
+      - name: source
+        type: string
+        default: telegram
+        choices: [telegram, youtube]
+      - name: place_a
+        type: string
+        default: Bangkok
+      - name: place_b
+        type: string
+        default: Phuket
+      - name: sample_size
+        type: int
+        default: 5000
+        min: 20
+        max: 20000
+      - name: min_df
+        type: int
+        default: 10
+        min: 2
+        max: 1000
+      - name: top_n
+        type: int
+        default: 15
+        min: 1
+        max: 30
+      - name: random_state
+        type: int
+        default: 42
+      - name: lemmatize
+        type: bool
+        default: true
+      - name: hypothesis
+        type: string
+        default: ""
   - id: corpus_context
     title: Context-first corpus evidence pack
     runner: analyze-corpus

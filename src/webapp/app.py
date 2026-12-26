@@ -3,18 +3,31 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 import argparse
+from datetime import datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
+from uuid import uuid4
 
 import pandas as pd
 import yaml
 
 from src.data_loader import _load_line_parsed_csv, _needs_line_parser
-from src.agents.experiment_registry import load_registry
+from src.agents.experiment_registry import (
+    LEXICAL_FILES,
+    LEXICAL_ID,
+    LEXICAL_OUTPUT,
+    LEXICAL_RUN_ID,
+    LEXICAL_RUNNER,
+    LEXICAL_STATUSES,
+    LEXICAL_WEB_RUN_ENV,
+    load_registry,
+    validate_experiment_params,
+)
 from src.agents.place_perception_agent import classify_place_perception
 from src.language import detect_language
 from src.migration_drivers import classify_migration_driver
@@ -91,7 +104,16 @@ PRESET_COMMANDS = {
     },
 }
 
-AGENT_RUNNERS = {"analyze-corpus", "toponym-agent", "place-perception", "sampling-coding", "migration-narrative", "literature-bridge", "research-story-e2e"}
+AGENT_RUNNERS = {
+    "analyze-corpus",
+    "toponym-agent",
+    "place-perception",
+    "sampling-coding",
+    "migration-narrative",
+    "literature-bridge",
+    "research-story-e2e",
+    LEXICAL_RUNNER,
+}
 
 
 class WebHandler(SimpleHTTPRequestHandler):
@@ -110,6 +132,8 @@ class WebHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/api/summary":
             self._json(summary_payload())
+        elif parsed.path == "/api/lexical":
+            self._lexical(parse_qs(parsed.query, keep_blank_values=True))
         elif parsed.path == "/api/table":
             params = parse_qs(parsed.query)
             self._json(table_payload(
@@ -283,14 +307,60 @@ class WebHandler(SimpleHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
         experiment = payload.get("experiment")
-        params = payload.get("params") or {}
+        params = payload.get("params", {})
         if experiment:
             try:
                 self._json(start_experiment_run(experiment, params), status=202)
+            except ValueError as exc:
+                self._json({"error": str(exc)}, status=400)
             except Exception as exc:
                 self._json({"error": str(exc)}, status=500)
             return
         self.send_error(400, "Registry experiment is required")
+
+    def _lexical(self, query: dict[str, list[str]]):
+        if not query:
+            self._json({"runs": _lexical_runs()})
+            return
+
+        if set(query) != {"run_id", "file"} or any(
+            len(values) != 1 for values in query.values()
+        ):
+            self._json(
+                {"error": "Expected one run_id and one file"}, status=400
+            )
+            return
+
+        run_id, filename = query["run_id"][0], query["file"][0]
+        if not LEXICAL_RUN_ID.fullmatch(run_id) or filename not in LEXICAL_FILES.values():
+            self._json({"error": "Invalid lexical run ID or file"}, status=400)
+            return
+
+        try:
+            summary, _ = _lexical_summary(run_id)
+            if filename != "summary.json":
+                data = _lexical_path(run_id, filename).read_bytes()
+        except (OSError, ValueError, RuntimeError):
+            self._json({"error": "Lexical artifact not found"}, status=404)
+            return
+
+        if filename == "summary.json":
+            self._json(summary)
+            return
+
+        self.send_response(200)
+        self.send_header(
+            "Content-Type",
+            "text/csv; charset=utf-8"
+            if filename == "terms.csv"
+            else "text/markdown; charset=utf-8",
+        )
+        self.send_header(
+            "Content-Disposition", f'attachment; filename="{filename}"'
+        )
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _json(self, payload: dict, status: int = 200) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -532,6 +602,68 @@ def _filter_evidence_frame(frame: pd.DataFrame, filters: dict[str, str]) -> pd.D
     return result
 
 
+def _lexical_path(run_id: str, filename: str) -> Path:
+    path = ROOT.resolve() / LEXICAL_OUTPUT / run_id / filename
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise FileNotFoundError("Invalid lexical artifact location")
+    return path
+
+
+def _lexical_summary(run_id: str) -> tuple[dict, datetime]:
+    summary = json.loads(
+        _lexical_path(run_id, "summary.json").read_text(encoding="utf-8")
+    )
+    if (
+        not isinstance(summary, dict)
+        or summary.get("run_id") != run_id
+        or summary.get("status") not in tuple(LEXICAL_STATUSES)
+    ):
+        raise ValueError("Invalid lexical summary")
+
+    labels, created_at = summary.get("labels"), summary.get("created_at")
+    if (
+        not isinstance(labels, list)
+        or len(labels) != 2
+        or not all(isinstance(label, str) for label in labels)
+        or not isinstance(created_at, str)
+    ):
+        raise ValueError("Invalid lexical summary metadata")
+
+    timestamp = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    return (
+        summary,
+        timestamp
+        if timestamp.tzinfo
+        else timestamp.replace(tzinfo=timezone.utc),
+    )
+
+
+def _lexical_runs() -> list[dict]:
+    runs = []
+    for folder in (ROOT / LEXICAL_OUTPUT).glob("*"):
+        if not LEXICAL_RUN_ID.fullmatch(folder.name):
+            continue
+        try:
+            summary, timestamp = _lexical_summary(folder.name)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        runs.append(
+            (
+                timestamp,
+                {
+                    key: summary[key]
+                    for key in ("run_id", "created_at", "labels")
+                },
+            )
+        )
+    return [
+        metadata
+        for _, metadata in sorted(
+            runs, key=lambda entry: (entry[0], entry[1]["run_id"]), reverse=True
+        )
+    ]
+
+
 def start_run(preset: str) -> dict:
     runs_dir = _runs_dir()
     run_id = f"{int(time.time())}_{preset}"
@@ -553,7 +685,12 @@ def start_run(preset: str) -> dict:
 
 def start_experiment_run(experiment_id: str, params: dict | None = None) -> dict:
     experiment = _experiment_by_id(experiment_id)
-    run_id = f"{int(time.time())}_{experiment_id}"
+    lexical = experiment_id == LEXICAL_ID
+    if lexical:
+        if params is not None and not isinstance(params, dict):
+            raise ValueError("Experiment parameters must be an object")
+        params = validate_experiment_params(experiment, params or {})
+    run_id = uuid4().hex if lexical else f"{int(time.time())}_{experiment_id}"
     log_path = _runs_dir() / f"{run_id}.log"
     item = {
         "id": run_id,
@@ -565,7 +702,7 @@ def start_experiment_run(experiment_id: str, params: dict | None = None) -> dict
         "log_path": str(log_path.relative_to(ROOT)),
     }
     RUNS[run_id] = item
-    command = ["python", "-B", "-m", "src.agents.cli", "run-experiment", "--id", experiment_id, "--params", json.dumps(params or {})]
+    command = [sys.executable, "-B", "-m", "src.agents.cli", "run-experiment", "--id", experiment_id, "--params", json.dumps(params or {})]
     thread = threading.Thread(target=_run_command, args=(run_id, command, log_path), daemon=True)
     thread.start()
     return item
@@ -574,41 +711,83 @@ def start_experiment_run(experiment_id: str, params: dict | None = None) -> dict
 def _run_command(run_id: str, command: list[str], log_path: Path) -> None:
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
-    with log_path.open("w", encoding="utf-8", errors="replace") as handle:
-        completed = subprocess.run(command, cwd=ROOT, stdout=handle, stderr=subprocess.STDOUT, text=True, env=env)
-        code = completed.returncode
-    RUNS[run_id]["status"] = "completed" if code == 0 else f"failed:{code}"
-    RUNS[run_id]["finished_at"] = time.time()
-    _snapshot_run_manifest(run_id)
+    env["PYTHONIOENCODING"] = "utf-8"
+    lexical = RUNS[run_id]["preset"] == LEXICAL_ID
+    if lexical:
+        env[LEXICAL_WEB_RUN_ENV] = run_id
+    try:
+        with log_path.open("w", encoding="utf-8", errors="replace") as handle:
+            code = subprocess.run(command, cwd=ROOT, stdout=handle, stderr=subprocess.STDOUT, text=True, env=env).returncode
+            if code == 0 and lexical:
+                _snapshot_run_manifest(run_id, lexical=True)
+    except (OSError, ValueError, RuntimeError) as exc:
+        code = 1
+        try:
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"\nRun failed: {exc}\n")
+        except OSError:
+            pass
+    RUNS[run_id].update(status="completed" if code == 0 else f"failed:{code}", finished_at=time.time())
+    if not lexical and code == 0:
+        _snapshot_run_manifest(run_id)
 
 
-def _snapshot_run_manifest(run_id: str) -> None:
+def _snapshot_run_manifest(run_id: str, lexical: bool = False) -> None:
     item = RUNS.get(run_id)
     if not item:
         return
     experiment_id = str(item.get("preset") or "").strip()
     if not experiment_id:
         return
-    source = ROOT / "tmp_write_check" / "agent_experiments" / experiment_id / "run_manifest.json"
+    source_dir = ROOT / "tmp_write_check" / "agent_experiments" / experiment_id
+    if lexical:
+        source_dir /= run_id
+    source = source_dir / "run_manifest.json"
+    if lexical and source.resolve(strict=True) != ROOT.resolve() / source.relative_to(ROOT):
+        raise ValueError("Invalid lexical manifest location")
     if not source.exists() or source.name != "run_manifest.json":
         return
     try:
         data = json.loads(source.read_text(encoding="utf-8-sig", errors="replace") or "{}")
     except json.JSONDecodeError:
+        if lexical:
+            raise
         return
     if not isinstance(data, dict):
+        if lexical:
+            raise ValueError("Invalid lexical manifest")
         return
+    if lexical:
+        result = data.get("result")
+        if not isinstance(result, dict):
+            raise ValueError("Invalid lexical manifest result")
+        artifact_id = result.get("run_id")
+        if not isinstance(artifact_id, str) or not LEXICAL_RUN_ID.fullmatch(artifact_id):
+            raise ValueError("Invalid lexical manifest run ID")
+        summary, _ = _lexical_summary(artifact_id)
+        if summary["status"] != result.get("status"):
+            raise ValueError("Lexical result status mismatch")
+        for key, filename in LEXICAL_FILES.items():
+            if Path(result.get(key) or "") != LEXICAL_OUTPUT / artifact_id / filename:
+                raise ValueError("Invalid lexical manifest artifact path")
+            _lexical_path(artifact_id, filename)
     data["_web_run"] = {
         "run_id": run_id,
-        "status": item.get("status"),
+        "status": "completed" if lexical else item.get("status"),
         "created_at": item.get("created_at"),
-        "finished_at": item.get("finished_at"),
+        "finished_at": time.time() if lexical else item.get("finished_at"),
         "captured_at": time.time(),
     }
     snapshot_dir = _runs_dir() / "manifests" / run_id
     snapshot_dir.mkdir(parents=True, exist_ok=True)
     target = snapshot_dir / "run_manifest.json"
-    target.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    staged = target.with_suffix(".tmp") if lexical else target
+    staged.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    if lexical:
+        staged.replace(target)
+        item["lexical_run_id"] = artifact_id
+        item["summary_path"] = result["summary_path"]
+        item["result"] = result
     item["manifest_path"] = str(target.relative_to(ROOT))
 
 
@@ -616,7 +795,7 @@ def _runs_dir() -> Path:
     preferred = ROOT / "data" / "web_runs"
     try:
         preferred.mkdir(parents=True, exist_ok=True)
-        probe = preferred / ".write_check"
+        probe = preferred / f".write_check_{uuid4().hex}"
         probe.write_text("ok", encoding="utf-8")
         probe.unlink(missing_ok=True)
         return preferred

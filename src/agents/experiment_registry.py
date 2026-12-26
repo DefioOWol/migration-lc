@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +10,7 @@ import pandas as pd
 import yaml
 from src.config import PipelineConfig
 from src.pipeline import run_pipeline
+from src.toponyms import THAILAND_TOPONYMS
 
 from .corpus_agent import analyze_corpus_context
 from .literature_bridge_agent import run_literature_bridge_agent
@@ -16,9 +19,20 @@ from .place_perception_agent import run_place_perception_agent
 from .sampling_agent import run_sampling_coding_agent
 from .toponym_agent import run_toponym_urban_space_agent
 from .report_i18n import normalize_report_language
+from .lexical_contrasts import run_lexical_contrasts
+
+
+LEXICAL_RUNNER = "lexical-contrasts"
+LEXICAL_ID = "lexical_contrasts"
+LEXICAL_RUN_ID = re.compile(r"[0-9a-f]{32}")
+LEXICAL_WEB_RUN_ENV = "MIGRATION_LEXICAL_WEB_RUN_ID"
+LEXICAL_STATUSES = {"ok", "empty", "insufficient"}
+LEXICAL_OUTPUT = Path("data/output") / LEXICAL_ID
+LEXICAL_FILES = {"summary_path": "summary.json", "terms_path": "terms.csv", "report_path": "report.md"}
 
 
 RUNNERS = {
+    LEXICAL_RUNNER: run_lexical_contrasts,
     "analyze-corpus": analyze_corpus_context,
     "toponym-agent": run_toponym_urban_space_agent,
     "place-perception": run_place_perception_agent,
@@ -41,6 +55,10 @@ def load_registry(path: str | Path = "experiments/registry.yaml") -> list[dict[s
             raise ValueError(f"Duplicate experiment id: {exp_id}")
         seen.add(exp_id)
         parameters = item.setdefault("parameters", [])
+        if item.get("runner") == LEXICAL_RUNNER:
+            for param in parameters:
+                if param.get("name") in {"place_a", "place_b"}:
+                    param["choices"] = sorted(THAILAND_TOPONYMS)
         if not any(param.get("name") == "report_language" for param in parameters):
             parameters.append({"name": "report_language", "type": "string", "default": "ru", "choices": ["ru", "en"]})
     return experiments
@@ -62,12 +80,37 @@ def run_experiment(experiment_id: str, registry_path: str | Path = "experiments/
     result = _run_with_params(runner_name, experiment, workspace, safe_params)
     manifest = {"experiment": experiment, "params": safe_params, "result": result}
     output_dir = Path(workspace) / "tmp_write_check" / "agent_experiments" / experiment_id
-    output_dir.mkdir(parents=True, exist_ok=True)
+    if runner_name == LEXICAL_RUNNER:
+        artifact_id = result.get("run_id")
+        if not isinstance(artifact_id, str) or not LEXICAL_RUN_ID.fullmatch(
+            artifact_id
+        ):
+            raise ValueError("Invalid lexical result run ID")
+        if result.get("status") not in LEXICAL_STATUSES:
+            raise ValueError("Invalid lexical result status")
+        for key, filename in LEXICAL_FILES.items():
+            expected = LEXICAL_OUTPUT / artifact_id / filename
+            if Path(result.get(key) or "") != expected:
+                raise ValueError(f"Invalid lexical result path: {key}")
+        manifest_id = os.environ.get(LEXICAL_WEB_RUN_ENV, artifact_id)
+        if not LEXICAL_RUN_ID.fullmatch(manifest_id):
+            raise ValueError("Invalid lexical manifest ID")
+        output_dir /= manifest_id
+    output_dir.mkdir(parents=True, exist_ok=runner_name != LEXICAL_RUNNER)
     path = output_dir / "run_manifest.json"
-    path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    result["run_manifest_path"] = str(path)
     config_path = output_dir / "experiment_config.json"
     config_path.write_text(json.dumps({"id": experiment_id, "params": safe_params}, ensure_ascii=False, indent=2), encoding="utf-8")
+    if runner_name == LEXICAL_RUNNER:
+        staged = path.with_suffix(".tmp")
+        staged.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        staged.replace(path)
+    else:
+        path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    result["run_manifest_path"] = str(path)
     result["experiment_config_path"] = str(config_path)
     return result
 
@@ -80,9 +123,15 @@ def validate_experiment_params(experiment: dict[str, Any], params: dict[str, Any
     if unknown:
         raise ValueError(f"Unsupported experiment parameters: {unknown}")
     result: dict[str, Any] = {}
+    lexical = experiment.get("runner") == LEXICAL_RUNNER
+    mode = params.get("mode", schema.get("mode", {}).get("default"))
     for name, spec in schema.items():
+        if lexical and mode == "platforms" and name in {"source", "place_a", "place_b"}:
+            continue
         value = params.get(name, spec.get("default"))
         if spec.get("type") == "int":
+            if lexical and type(value) not in (int, str):
+                raise ValueError(f"Parameter {name} must be an integer")
             value = int(value)
             if "min" in spec and value < int(spec["min"]):
                 raise ValueError(f"Parameter {name} is below minimum {spec['min']}")
@@ -95,12 +144,16 @@ def validate_experiment_params(experiment: dict[str, Any], params: dict[str, Any
             if name == "report_language":
                 value = normalize_report_language(value)
         result[name] = value
+    if lexical and mode == "places" and result["place_a"] == result["place_b"]:
+        raise ValueError("Choose two different places")
     return result
 
 
 def _run_with_params(runner_name: str, experiment: dict[str, Any], workspace: str | Path, params: dict[str, Any]) -> dict[str, Any]:
     contract = str(experiment.get("agent_contract") or "")
     report_language = params.get("report_language", "ru")
+    if runner_name == LEXICAL_RUNNER:
+        return RUNNERS[runner_name](workspace, params)
     if runner_name == "research-story-e2e":
         return _run_research_story_e2e(experiment, workspace, params, report_language)
     if runner_name == "sampling-coding":
