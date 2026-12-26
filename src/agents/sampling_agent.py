@@ -121,7 +121,7 @@ def _normalize_source(frame: pd.DataFrame) -> pd.DataFrame:
             result["source"] = result["source_file"]
         else:
             result["source"] = ""
-    result["source"] = result["source"].fillna("").astype(str).str.strip().str.lower()
+    result["source"] = result["source"].astype(str).fillna("").str.strip().str.lower()
     if "source_file" in result.columns:
         missing_from_file = result["source"] == ""
         if missing_from_file.any():

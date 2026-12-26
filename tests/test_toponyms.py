@@ -61,3 +61,12 @@ def test_toponym_aggregates():
     assert "Bangkok" in set(cities["parent_city"])
     assert districts.loc[0, "toponym"] == "Thong Lo"
     assert set(samples["toponym"]).issubset({"Bangkok", "Phuket", "Thong Lo", "Samui"})
+
+
+def test_mixed_toponym_values_are_exploded_individually():
+    frame = pd.DataFrame(
+        {"toponyms": [["Bangkok", "Phuket"], "Bangkok;Phuket", [], None, pd.NA]}
+    )
+    assert toponym_frequency(frame).set_index("toponym")["count"].to_dict() == {
+        "Bangkok": 2, "Phuket": 2
+    }
