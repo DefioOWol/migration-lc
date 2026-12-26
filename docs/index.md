@@ -10,6 +10,7 @@ Start here if you are new to the repository:
 4. [Discovery Guide](discovery_guide.md) — scholarly article discovery (open APIs, OA-only download policy).
 5. [Literature Guide](literature_guide.md) — local literature indexing, search, and evidence-based summaries.
 6. [Reproducibility Guide](reproducibility.md) — seeds, manifests, audit, and publication checklist.
+7. [Lexical contrasts](lexical_contrasts.md) — how to use of lexical contrast analysis.
 
 Technical references:
 
@@ -40,6 +41,7 @@ Terminology map (EN -> RU):
 4. [Discovery Guide](discovery_guide.md) — поиск научных статей через открытые API (скачивание только OA).
 5. [Literature Guide](literature_guide.md) — индексация, поиск и evidence-based выжимки по локальному корпусу статей.
 6. [Reproducibility Guide](reproducibility.md) — seed, manifest, audit и чеклист для публикации.
+7. [Lexical contrasts](lexical_contrasts.md) — использование анализа лексической контрастности.
 
 Технические справочники:
 
